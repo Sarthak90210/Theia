@@ -180,6 +180,32 @@ export function recordWindowStall(ms: number, detail: string) {
   write(`${new Date().toISOString()} window frame ${Math.round(ms)} ms${clean ? ` · ${clean}` : ''}\n`)
 }
 
+/**
+ * Where the time went in long work made of steps, such as a save with iPhone
+ * clean-up: written to the log only when the whole took `minMs` or more.
+ */
+export class StepTimer {
+  private readonly start = performance.now()
+  private last = this.start
+  private readonly steps = new Map<string, number>()
+  /** Time since the previous lap goes to `name`. */
+  lap(name: string) {
+    const now = performance.now()
+    this.add(name, now - this.last)
+    this.last = now
+  }
+  add(name: string, ms: number) {
+    this.steps.set(name, (this.steps.get(name) ?? 0) + ms)
+  }
+  write(label: string, minMs = 5000) {
+    const total = performance.now() - this.start
+    if (total < minMs) return
+    const s = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`)
+    const parts = [...this.steps].filter(([, ms]) => ms >= 50).map(([name, ms]) => `${name} ${s(ms)}`)
+    write(`${new Date().toISOString()} ${label} took ${s(total)}: ${parts.join(' · ')}\n`)
+  }
+}
+
 /** For tests and benchmarks: the slow calls recorded so far. */
 export function slowCalls(): readonly SlowCall[] {
   return slow

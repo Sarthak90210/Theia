@@ -190,14 +190,17 @@ try {
     $objects = New-Object 'Collections.Generic.List[object]'
     # Folder by folder, each file arriving with its size and IDs: 2 s for 2,600
     # files, where looking each path up again from the top took minutes.
+    $seen = 0
     foreach ($info in $device.GetRootDirectory().EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) {
       Check-Cancel
+      $seen++
       $named = $names.Contains([string]$info.Name)
       if (-not $named -and -not $sizes.Contains([int64]$info.Length)) { continue }
       # A same-size object Windows can't identify is skipped; a named one stops the inventory as before.
       try { $objects.Add((File-Object $info)) } catch { if ($named) { throw } }
     }
-    @{ deviceId = [string]$device.DeviceId; serial = $serial; deleteSupported = [bool]$deleteSupported; objects = @($objects.ToArray()) } | ConvertTo-Json -Compress -Depth 8
+    # files: everything Windows listed. None means a locked iPhone, which shares nothing.
+    @{ deviceId = [string]$device.DeviceId; serial = $serial; deleteSupported = [bool]$deleteSupported; files = $seen; objects = @($objects.ToArray()) } | ConvertTo-Json -Compress -Depth 8
     exit 0
   }
   if ($req.op -eq 'hash') { Hash-Object $req.object | ConvertTo-Json -Compress -Depth 8; exit 0 }

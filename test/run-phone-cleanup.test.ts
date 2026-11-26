@@ -87,6 +87,14 @@ describe('verified iPhone cleanup orchestration',()=>{
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r).toMatchObject({deleted:1,kept:0});expect(f.remove).toHaveBeenCalledOnce()
   })
+  it('says the iPhone is locked when Windows can see no files on it at all',async()=>{
+    const f=await fixture()
+    f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,files:0,objects:[]})
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
+    expect(r.reasons[0]?.reason).toMatch(/locks/)
+    expect(r.reasons[0]?.reason).not.toMatch(/Keep Originals/)
+  })
   it('keeps everything when the phone connection does not allow deleting at all',async()=>{
     const f=await fixture()
     f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:false,objects:[f.object]})

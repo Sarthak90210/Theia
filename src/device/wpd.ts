@@ -20,6 +20,8 @@ export interface WpdInventory {
   deviceId: string
   serial: string
   deleteSupported: boolean
+  /** Every file Windows listed on the phone. None means a locked iPhone, which shares nothing. */
+  files?: number
   objects: PhoneObject[]
 }
 

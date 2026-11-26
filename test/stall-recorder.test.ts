@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { afterAll, describe, expect, it } from 'vitest'
-import { recordRequest, startStallRecorder } from '../app/main/stall-recorder.ts'
+import { recordRequest, startStallRecorder, StepTimer } from '../app/main/stall-recorder.ts'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'theia-stalls-'))
 const log = path.join(dir, 'stalls.log')
@@ -37,6 +37,24 @@ describe('the stall recorder', () => {
     expect(text).toMatch(/blocked \d+ ms/)
     expect(text).toMatch(/ms {2}sqlite get WITH RECURSIVE/)
     expect(text).toMatch(/stall-recorder\.test\.ts/)
+  })
+
+  it('writes down where a long piece of work spent its time, step by step', async () => {
+    const steps = new StepTimer()
+    await new Promise((r) => setTimeout(r, 120))
+    steps.lap('reading the phone library')
+    steps.add('Windows phone listing', 6200)
+    steps.write('save of 1 item with iPhone clean-up', 100)
+    const text = await logged(/save of 1 item with iPhone clean-up took/)
+    expect(text).toMatch(/took \d+ ms: reading the phone library \d+ ms · Windows phone listing 6\.2 s/)
+  })
+
+  it('stays quiet about quick work', async () => {
+    const steps = new StepTimer()
+    steps.lap('quick')
+    steps.write('quick save', 5000)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').not.toMatch(/quick save/)
   })
 
   it('writes down a slow window request by name', async () => {

@@ -13,6 +13,8 @@ export interface CleanupDeps {
   remove(udid: string, files: { object: PhoneObject; sha256: string; bytes: number; destination: string }[], signal?: AbortSignal): Promise<{ deleted: Set<string>; failed: Map<string, string> }>
   paths(item: SaveItem): Promise<string[]>
   progress(stage: 'checking-deletion' | 'deleting', item: string): void
+  /** Time spent per kind of step, for the stall log. */
+  time?(step: string, ms: number): void
   signal?: AbortSignal
 }
 
@@ -21,6 +23,8 @@ export interface CleanupDeps {
  * photos and videos for computers (HEIC to JPEG) unless told not to, and a
  * converted copy is not the file Theia saved, so it is never deleted.
  */
+export const LOCKED = 'Windows could see no photos on the iPhone, which happens when it locks. Keep it unlocked while Theia deletes (Settings › Display & Brightness › Auto-Lock › Never helps for a big batch), then try again.'
+
 export const CONVERTED_HINT = 'If the iPhone converts photos for computers, set Settings › Photos › Transfer to Mac or PC to Keep Originals, then try again.'
 
 /**
@@ -49,15 +53,20 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
       deps.progress('checking-deletion', item.files[0]?.name ?? item.key)
       const snapshots = new Map(item.files.filter(f => f.sourcePath && f.size !== null && f.sourceMtimeMs !== undefined)
         .map(f => [f.sourcePath!, {size:f.size!,mtimeMs:f.sourceMtimeMs!}]))
+      let at = performance.now()
       const paths = await deps.paths(item)
       const checked = await checkForDeletion(vault, assetId, device, paths, snapshots, deps.signal)
+      deps.time?.('checks', performance.now() - at)
       if (!checked.ok) throw new Error(checked.reason)
       if (inventoryFailure) throw inventoryFailure
       if (!inventory) {
         const files = items.flatMap(i => i.files)
+        at = performance.now()
         try { inventory = await deps.inventory(udid, files.map(f => f.name), files.flatMap(f => f.size ? [f.size] : []), deps.signal) }
         catch (e) { inventoryFailure = e as Error; throw e }
+        finally { deps.time?.('Windows phone listing', performance.now() - at) }
       }
+      if (inventory.files === 0) throw new Error(LOCKED)
       if (!inventory.deleteSupported) throw new Error('Windows reports that this iPhone connection doesn\'t allow deleting files.')
       const objects: PhoneObject[] = []
       for (const file of checked.files) {
@@ -70,10 +79,12 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
         // One candidate needs no read: the deletion compares its bytes.
         const matches: PhoneObject[] = candidates.length === 1 ? [candidates[0]!] : named.length === 1 ? [named[0]!] : []
         if (!matches.length && candidates.length > 1) {
+          at = performance.now()
           for (const candidate of candidates) {
             const current = await deps.hash(udid, candidate, deps.signal)
             if (current.bytes === file.size && current.sha256 === file.sha256) matches.push(current.object)
           }
+          deps.time?.('telling same-size files apart', performance.now() - at)
         }
         if (matches.length !== 1) throw new Error(`${file.name}: Windows did not expose one unique, byte-identical original that can be deleted. ${CONVERTED_HINT}`)
         if (objects.some(o => o.objectId === matches[0]!.objectId) || plans.some(p => p.objects.some(o => o.objectId === matches[0]!.objectId))) throw new Error('A Windows object was matched more than once.')
@@ -85,6 +96,7 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
   for (const plan of plans) {
     try {
       if (deps.signal?.aborted) throw new Error('Stopped before iPhone deletion.')
+      let at = performance.now()
       const currentPaths = await deps.paths(plan.item)
       if (currentPaths.length !== plan.files.length || currentPaths.some(p => !plan.files.some(f => f.devicePath === p))) throw new Error('The iPhone item gained or lost a component during verification.')
       for (const file of plan.files) {
@@ -93,13 +105,16 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
       }
       // If recording authorization fails, no delete call is made. The driver
       // then locks the vault copies, compares both sides once and deletes.
-      logDeletion(log, { at:new Date().toISOString(),phone:udid,item:`${plan.item.key}:verified-before-delete`,files:plan.files })
+      await logDeletion(log, { at:new Date().toISOString(),phone:udid,item:`${plan.item.key}:verified-before-delete`,files:plan.files })
+      deps.time?.('last checks and record', performance.now() - at)
       deps.progress('deleting', plan.item.files[0]?.name ?? plan.item.key)
+      at = performance.now()
       const removed = await deps.remove(udid, plan.files.map((file,i) => ({object:plan.objects[i]!,sha256:file.sha256,bytes:file.size,destination:file.destination})), deps.signal)
+      deps.time?.('compare and delete', performance.now() - at)
       const complete = plan.objects.every(o => removed.deleted.has(o.objectId))
       if (!complete) throw new Error([...removed.failed.values()].join('; ') || 'Windows could not confirm deletion of every component. Some may already have been deleted; all saved copies remain intact.')
       result.deleted++
-      try { logDeletion(log, {at:new Date().toISOString(),phone:udid,item:`${plan.item.key}:deleted`,files:plan.files}) }
+      try { await logDeletion(log, {at:new Date().toISOString(),phone:udid,item:`${plan.item.key}:deleted`,files:plan.files}) }
       catch (e) { result.reasons.push({item:plan.item.key,reason:`Deletion was confirmed, but its final audit entry failed: ${(e as Error).message}`}) }
     } catch (e) { keep(plan.item, (e as Error).message) }
   }

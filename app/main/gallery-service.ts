@@ -1,5 +1,5 @@
 import { heicProfile, tagJpeg, IMAGE_CACHE_VERSION } from '../../src/thumbs/colour.ts'
-import { recordWindowStall } from './stall-recorder.ts'
+import { recordWindowStall, StepTimer } from './stall-recorder.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -1488,6 +1488,8 @@ export class GalleryService {
     let device: DeviceSource | null = null
     let phoneSession: PhoneSession | null = null
     const previousSync = target.vault.db.pragma('synchronous', { simple: true }) as number
+    // Where a slow save's time went, in logs\stalls.log.
+    const steps = new StepTimer()
     try {
       if (req.deleteAfterSave) target.vault.db.pragma('synchronous = FULL')
       let items, albums
@@ -1499,13 +1501,17 @@ export class GalleryService {
       } else {
         const s = this.phone(req.source)
         phoneSession = s
-        if (req.deleteAfterSave) await s.load()
+        // A library still loading in stages is partial: make it whole first. A
+        // whole one is reread before the clean-up anyway (7 s for 200 MB).
+        if (req.deleteAfterSave && (s.indexing || s.indexError)) await s.load()
+        steps.lap('reading the phone library')
         // Its own connection: the gallery keeps browsing on the other one.
         device = s.platform === 'android' ? await this.android.attach(s.udid) : await AfcDevice.attach(s.udid)
         items = await phoneSaveItems(s, device, req.keys, req.framesOnly)
         albums = phoneSaveAlbums(s)
       }
       const vault = target.vault
+      steps.lap('listing the items')
       const result = await saveToVault(vault, items, albums, {
         signal: abort.signal,
         metadata: this.metadata,
@@ -1527,18 +1533,23 @@ export class GalleryService {
       })
       // Hidden or deleted at the source, or a replaced hidden item: encrypt the
       // new copies now. Before any iPhone cleanup, which keeps such items on the phone.
+      steps.lap('saving')
       if (result.replaced || items.some((i) => i.hidden || i.deletedAt != null)) {
         await this.applyPrivacy(target).catch((e) => console.warn('privacy after save:', (e as Error).message))
+        steps.lap('encrypting')
       }
       let cleanup: Extract<SaveState,{status:'done'}>['cleanup']
       if (req.deleteAfterSave && phoneSession && device) {
         const session = phoneSession
         const checkpoint = target.vault.db.pragma('wal_checkpoint(FULL)') as {busy:number}[]
         if (checkpoint[0]?.busy) throw new Error('Saved copies are present, but the vault database could not be flushed. Nothing was deleted from iPhone.')
+        steps.lap('flushing the vault')
         try {
           await session.load()
+          steps.lap('rereading the phone library')
           cleanup = await cleanupSavedPhone(target.vault, session.udid, device, items, result.assets, {
             inventory: wpdInventory, hash: wpdHashObject, remove: wpdDeleteVerified,
+            time: (step, ms) => steps.add(step, ms),
             paths: item => currentPhonePaths(session, device!, item), signal: abort.signal,
             progress: (phase, current) => {
               this.save = {status:'running',target:name,itemsDone:result.saved + result.alreadyThere,itemsTotal:items.length,
@@ -1547,15 +1558,18 @@ export class GalleryService {
               this.publish()
             },
           })
+          steps.lap('clean-up, other')
           if (cleanup.deleted) {
             try { await this.registry.reopen(session.udid) }
             catch (e) { cleanup.reasons.push({item:'iPhone library refresh',reason:(e as Error).message}) }
+            steps.lap('refreshing the phone')
           }
         } catch (e) {
           cleanup = {deleted:0,kept:items.length,reasons:[{item:'iPhone cleanup',reason:(e as Error).message}]}
         }
       }
       this.save = { status: 'done', target: name, ...result, cancelled: abort.signal.aborted, cleanup }
+      steps.write(`save of ${items.length} item${items.length === 1 ? '' : 's'}${req.deleteAfterSave ? ' with iPhone clean-up' : ''}`)
     } catch (e) {
       if (e instanceof SaveCancelled) {
         const s = this.save

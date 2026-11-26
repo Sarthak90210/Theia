@@ -120,9 +120,18 @@ function safeSavedPath(root: string, relative: string): string {
   return resolved
 }
 
-/** One line per deleted file, appended to the vault's clean-up log, so there is always a record. */
-export function logDeletion(logFile: string, entry: { at: string; phone: string; item: string; files: CheckedFile[] }): void {
-  fs.mkdirSync(path.dirname(logFile), { recursive: true })
-  const fd = fs.openSync(logFile, 'a')
-  try { fs.writeSync(fd, `${JSON.stringify(entry)}\n`); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+/**
+ * One line per deleted file, appended to the vault's clean-up log and flushed
+ * to the disk, so there is always a record. Asynchronous: on a USB hard drive
+ * the flush alone held the window up 1.7 s.
+ */
+export async function logDeletion(logFile: string, entry: { at: string; phone: string; item: string; files: CheckedFile[] }): Promise<void> {
+  await fs.promises.mkdir(path.dirname(logFile), { recursive: true })
+  const file = await fs.promises.open(logFile, 'a')
+  try {
+    await file.write(`${JSON.stringify(entry)}\n`)
+    await file.sync()
+  } finally {
+    await file.close()
+  }
 }
