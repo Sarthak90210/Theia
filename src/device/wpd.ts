@@ -12,6 +12,7 @@ export interface PhoneObject {
   name: string
   bytes: number
   path: string
+  /** The driver's own flag. Advisory only: Apple's driver never reports it, which reads as false. */
   canDelete: boolean
 }
 
@@ -121,7 +122,7 @@ export async function wpdDeleteVerified(udid: string, files: VerifiedWpdFile[], 
   const ids = new Set<string>()
   for (const file of files) {
     validatePhoneObject(file.object)
-    if (!file.object.canDelete || file.bytes !== file.object.bytes || !/^[a-f0-9]{64}$/.test(file.sha256) ||
+    if (file.bytes !== file.object.bytes || !/^[a-f0-9]{64}$/.test(file.sha256) ||
         !path.isAbsolute(file.destination) || ids.has(file.object.objectId)) throw new Error('The delete request is incomplete or ambiguous.')
     ids.add(file.object.objectId)
   }

@@ -74,6 +74,25 @@ describe('verified iPhone cleanup orchestration',()=>{
     const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{name:string}}[]]
     expect(files.map(x=>x.object.name)).toEqual(['QASB6955.JPG'])
   })
+  it('keeps an item whose bytes were already in the vault from another source, and says so',async()=>{
+    const f=await fixture()
+    v.db.prepare(`UPDATE asset SET source_uuid = 'disk:earlier-import'`).run()
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
+    expect(r.reasons[0]?.reason).toMatch(/already in the vault from an earlier import/)
+  })
+  it("hands over an object whose driver doesn't report it deletable, as Apple's never does",async()=>{
+    const f=await fixture()
+    f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[{...f.object,canDelete:false}]})
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:1,kept:0});expect(f.remove).toHaveBeenCalledOnce()
+  })
+  it('keeps everything when the phone connection does not allow deleting at all',async()=>{
+    const f=await fixture()
+    f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:false,objects:[f.object]})
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
+  })
   it('keeps an original Windows only shows converted (a different size or type)',async()=>{
     const f=await fixture()
     f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[

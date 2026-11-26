@@ -70,9 +70,10 @@ describe.skipIf(process.platform !== 'win32')('Windows delete wrapper', () => {
       .rejects.toThrow('did not confirm')
   })
 
-  it('refuses a nondeletable object, duplicate object or relative backup before invoking Windows', async () => {
+  it('refuses a size mismatch, duplicate object or relative backup before invoking Windows', async () => {
     const valid = { object, bytes: 120, sha256: hash, destination: path.resolve('backup.heic') }
-    await expect(wpdDeleteVerified(udid, [{ ...valid, object: { ...object, canDelete: false } }])).rejects.toThrow('incomplete')
+    // A size that disagrees with the object is refused before any helper runs.
+    await expect(wpdDeleteVerified(udid, [{ ...valid, bytes: valid.bytes + 1 }])).rejects.toThrow('incomplete')
     await expect(wpdDeleteVerified(udid, [valid, valid])).rejects.toThrow('incomplete')
     await expect(wpdDeleteVerified(udid, [{ ...valid, destination: 'relative.heic' }])).rejects.toThrow('incomplete')
     expect(execFile).not.toHaveBeenCalled()

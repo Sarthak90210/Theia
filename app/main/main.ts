@@ -12,6 +12,7 @@ import { MapTiles } from './map-tiles.ts'
 import { rangeResponse } from '../../src/media/ranges.ts'
 import { preparePackagedSmoke, runPackagedSmoke } from './packaged-smoke.ts'
 import { POWERSHELL } from '../../src/shell/powershell.ts'
+import { recordRequest, startStallRecorder } from './stall-recorder.ts'
 
 declare const THEIA_DEVELOPMENT: boolean
 const devHarnessDir = THEIA_DEVELOPMENT && !app.isPackaged ? process.env.PHOTOS_DEV_DIR : undefined
@@ -47,6 +48,11 @@ if (path.resolve(initialProfile).toLowerCase() === path.resolve(app.getPath('app
   app.setPath('userData', path.join(app.getPath('appData'), 'photos-win-prototype'))
 }
 app.setName('Theia')
+
+// Stacks in logs point at source files, not the bundle.
+process.setSourceMapsEnabled(true)
+// Where the window waited on this process, and on what: logs\stalls.log.
+startStallRecorder(path.join(app.getPath('userData'), 'logs'))
 
 /**
  * The last line of defence. An error nothing caught, in this process, used to
@@ -250,14 +256,14 @@ app.whenReady().then(async () => {
 
   const methods: Record<string, string> = { getState: 'snapshot', save: 'saveItems' }
   for (const channel of INVOKE_CHANNELS) {
-    ipcMain.handle(`photos:${channel}`, async (_e, ...args: unknown[]) => {
+    ipcMain.handle(`photos:${channel}`, (_e, ...args: unknown[]) => recordRequest(channel, async () => {
       const fn = (service as unknown as Record<string, (...a: unknown[]) => unknown>)[methods[channel] ?? channel]
       const result = await fn!.apply(service, args)
       if (['setUpProtection', 'lockVault', 'setHidden', 'remove', 'closeVault'].includes(channel)) await win?.webContents.session.clearCache()
       if (channel === 'setSettings' && !service!.mapsEnabled()) mapTiles?.cancel()
       if (channel === 'setSettings') applyWindowTheme()
       return result
-    })
+    }))
   }
 
   createWindow()
@@ -294,6 +300,8 @@ function startDevHarness(dir: string) {
   setInterval(async () => {
     if (!win || !service) return
     fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(service.snapshot(), null, 2))
+    // Encoding the PNG blocks this process ~200 ms: off while measuring stalls.
+    if (process.env.THEIA_DEV_NO_CAPTURE) return
     // stayAwake: a window behind others stops painting, and the capture goes stale.
     const img = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
     fs.writeFileSync(path.join(dir, 'window.png'), img.toPNG())

@@ -123,7 +123,7 @@ function Delete-PinnedObject($expected) {
   $info.Refresh()
   $current = File-Object $info
   if ($current.objectId -cne [string]$expected.objectId -or $current.persistentId -cne [string]$expected.persistentId -or
-      $current.bytes -ne [int64]$expected.bytes -or -not $current.canDelete) { throw 'The photo identity changed at deletion.' }
+      $current.bytes -ne [int64]$expected.bytes) { throw 'The photo identity changed at deletion.' }
   $field = [MediaDevices.MediaFileInfo].GetField('item', [Reflection.BindingFlags]'Instance,NonPublic')
   if (-not $field) { throw 'The pinned Windows SDK object interface is unavailable.' }
   $item = $field.GetValue($info)
@@ -188,11 +188,11 @@ try {
     $sizes = New-Object 'Collections.Generic.HashSet[int64]'
     foreach ($size in @($req.sizes)) { [void]$sizes.Add([int64]$size) }
     $objects = New-Object 'Collections.Generic.List[object]'
-    foreach ($filePath in $device.EnumerateFiles('\', '*', [IO.SearchOption]::AllDirectories)) {
+    # Folder by folder, each file arriving with its size and IDs: 2 s for 2,600
+    # files, where looking each path up again from the top took minutes.
+    foreach ($info in $device.GetRootDirectory().EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) {
       Check-Cancel
-      $named = $names.Contains([IO.Path]::GetFileName([string]$filePath))
-      if (-not $named -and -not $sizes.Count) { continue }
-      $info = $device.GetFileInfo($filePath)
+      $named = $names.Contains([string]$info.Name)
       if (-not $named -and -not $sizes.Contains([int64]$info.Length)) { continue }
       # A same-size object Windows can't identify is skipped; a named one stops the inventory as before.
       try { $objects.Add((File-Object $info)) } catch { if ($named) { throw } }
@@ -209,8 +209,10 @@ try {
     Check-Cancel
     if (-not $seen.Add([string]$file.object.objectId) -or [string]$file.sha256 -notmatch '^[a-f0-9]{64}$' -or
         [int64]$file.bytes -le 0 -or [int64]$file.bytes -ne [int64]$file.object.bytes) { throw 'The verified file request is incomplete or ambiguous.' }
+    # Not $current.canDelete: Apple's driver never reports WPD_OBJECT_CAN_DELETE,
+    # which reads as false for every photo, though the phone deletes them. The
+    # device advertises deletion (checked above); a refusal fails this delete.
     $current = Current-Object $file.object
-    if (-not $current.canDelete) { throw "The iPhone does not allow deletion of $($current.name)." }
     $backupPath = Check-BackupPath ([string]$file.destination)
     # The one byte check before deletion. The backup stays locked from here
     # until the end: FileShare.Read rejects writers, replacement, rename and removal.
@@ -255,9 +257,8 @@ try {
     foreach ($folder in $folders) {
       # The phone may remove a folder along with its last photo.
       if (-not $device.DirectoryExists($folder)) { continue }
-      foreach ($filePath in $device.EnumerateFiles($folder, '*', [IO.SearchOption]::TopDirectoryOnly)) {
+      foreach ($info in $device.GetDirectoryInfo($folder).EnumerateFiles('*', [IO.SearchOption]::TopDirectoryOnly)) {
         Check-Cancel
-        $info = $device.GetFileInfo($filePath)
         [void]$remainingIds.Add([string]$info.Id)
         [void]$remainingPersistent.Add([string]$info.PersistentUniqueId)
       }

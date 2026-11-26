@@ -1,4 +1,5 @@
 import { heicProfile, tagJpeg, IMAGE_CACHE_VERSION } from '../../src/thumbs/colour.ts'
+import { recordWindowStall } from './stall-recorder.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -784,7 +785,9 @@ export class GalleryService {
     const box = faceBox(v.vault.db, Number(key))
     if (!box) return null
     const out = path.join(v.vault.layout.cache, 'faces', `${Number(key)}.webp`)
-    if (fs.existsSync(out)) return { path: out, mime: 'image/webp' }
+    // Asynchronous: People asks for dozens at once, and on a USB hard drive each
+    // synchronous check held the window up 30-50 ms.
+    if (await fs.promises.access(out).then(() => true, () => false)) return { path: out, mime: 'image/webp' }
     const lg = await this.vaultMedia(v, 'lg', String(box.assetId))
     if (!lg || !('path' in lg)) return null
     const img = sharp(await fs.promises.readFile(lg.path))
@@ -798,8 +801,8 @@ export class GalleryService {
     const bytes = await img.extract({ left, top, width: side, height: side }).resize(256, 256).webp({ quality: 86 }).toBuffer()
     // Hidden while it was being cut: keep nothing.
     if (!faceBox(v.vault.db, Number(key))) return null
-    fs.mkdirSync(path.dirname(out), { recursive: true })
-    fs.writeFileSync(out, bytes)
+    await fs.promises.mkdir(path.dirname(out), { recursive: true })
+    await fs.promises.writeFile(out, bytes)
     return { path: out, mime: 'image/webp' }
   }
 
@@ -1540,7 +1543,8 @@ export class GalleryService {
             progress: (phase, current) => {
               this.save = {status:'running',target:name,itemsDone:result.saved + result.alreadyThere,itemsTotal:items.length,
                 bytesDone:result.bytes,current,phase,etaMs:null}
-              this.publish(true)
+              // At most every 150 ms: one snapshot per item was thousands for a big cleanup.
+              this.publish()
             },
           })
           if (cleanup.deleted) {
@@ -2092,6 +2096,11 @@ export class GalleryService {
   async retryDevice(id: SourceId) {
     await this.registry.reopen(id.replace(/^device:/, ''))
     await this.watcher.refresh()
+  }
+
+  async reportSlowFrame(ms: unknown, detail: unknown) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return
+    recordWindowStall(ms, typeof detail === 'string' ? detail : '')
   }
 
   async openAppleDevices() {

@@ -290,6 +290,8 @@ export interface PhotosApi {
   openExternally(source: SourceId, key: string): Promise<void>
   retryDevice(id: SourceId): Promise<void>
   openAppleDevices(): Promise<void>
+  /** A frame the window took too long to draw, for logs\stalls.log. */
+  reportSlowFrame(ms: number, detail: string): Promise<void>
   /** Open the place in the browser, on OpenStreetMap. */
   openMap(lat: number, lon: number): Promise<void>
 
@@ -410,6 +412,7 @@ export const INVOKE_CHANNELS = [
   'answerSuggestion',
   'retryDevice',
   'openAppleDevices',
+  'reportSlowFrame',
   'openMap',
 ] as const satisfies readonly Exclude<keyof PhotosApi, 'onState'>[]
 

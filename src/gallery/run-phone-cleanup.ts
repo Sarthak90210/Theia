@@ -41,7 +41,11 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
       if (item.cloud || !assets[item.key]) throw new Error('Every component was not saved successfully in this run.')
       const assetId = assets[item.key]!
       const row = vault.db.prepare('SELECT source_uuid FROM asset WHERE id = ?').get(assetId) as {source_uuid:string|null}|undefined
-      if (!item.sourceUuid || row?.source_uuid !== item.sourceUuid) throw new Error('The saved item identity does not match the selected iPhone item.')
+      if (!item.sourceUuid || !row) throw new Error('The saved item identity does not match the selected iPhone item.')
+      // The same bytes were already in the vault from another source (a folder
+      // import, say), so this save added nothing for it. Only a copy saved from
+      // this iPhone item authorizes deleting it.
+      if (row.source_uuid !== item.sourceUuid) throw new Error('It was already in the vault from an earlier import, so this save made no copy of its own. It stays on the iPhone; delete it there yourself if you want.')
       deps.progress('checking-deletion', item.files[0]?.name ?? item.key)
       const snapshots = new Map(item.files.filter(f => f.sourcePath && f.size !== null && f.sourceMtimeMs !== undefined)
         .map(f => [f.sourcePath!, {size:f.size!,mtimeMs:f.sourceMtimeMs!}]))
@@ -60,7 +64,8 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
         // Same size and type. Windows may show the file under a name of its own
         // (QASB6955.JPEG for IMG_3609.JPEG), so the name only breaks ties.
         const ext = path.extname(file.name).toLowerCase()
-        const candidates = inventory.objects.filter(o => o.canDelete && o.bytes === file.size && path.extname(o.name).toLowerCase() === ext)
+        // Not o.canDelete: Apple's driver never reports it, so it reads false for every photo.
+        const candidates = inventory.objects.filter(o => o.bytes === file.size && path.extname(o.name).toLowerCase() === ext)
         const named = candidates.filter(o => o.name.toLowerCase() === file.name.toLowerCase())
         // One candidate needs no read: the deletion compares its bytes.
         const matches: PhoneObject[] = candidates.length === 1 ? [candidates[0]!] : named.length === 1 ? [named[0]!] : []
