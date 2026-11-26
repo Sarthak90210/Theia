@@ -54,7 +54,7 @@ async function savedFromPhone() {
   return { assetId: r.assets.U1!, paths, atSave, photo, recipe }
 }
 
-describe('checking an item three times before it may leave the phone', () => {
+describe('checking an item before it may leave the phone', () => {
   it('passes when every file is in the vault, unchanged on both sides', async () => {
     const { assetId, paths, atSave } = await savedFromPhone()
     expect(assetId).toBeTypeOf('number')
@@ -63,16 +63,26 @@ describe('checking an item three times before it may leave the phone', () => {
     if (r.ok) expect(r.files.map((f) => f.name).sort()).toEqual(['IMG_0001.AAE', 'IMG_0001.JPG'])
   })
 
-  it("keeps it on the phone if the vault's copy no longer matches", async () => {
+  it('hands on the checksum the save recorded for each file, for the deletion to compare both copies to', async () => {
+    const { assetId, paths, atSave } = await savedFromPhone()
+    const rows = v.db.prepare(`SELECT path, sha256 FROM file WHERE asset_id = ?`).all(assetId) as { path: string; sha256: string }[]
+    const r = await checkForDeletion(v, assetId, device, paths, atSave)
+    expect(r.ok).toBe(true)
+    if (r.ok) for (const f of r.files) expect(f.sha256).toBe(rows.find((x) => x.path === f.vaultPath)!.sha256)
+  })
+
+  it("keeps it on the phone if the vault's copy is gone or not the size it was saved at", async () => {
     const { assetId, paths, atSave } = await savedFromPhone()
     const row = v.db.prepare(`SELECT path FROM file WHERE asset_id = ? AND role = 'master'`).get(assetId) as { path: string }
     const abs = path.join(v.layout.media, ...row.path.split('/'))
-    const b = fs.readFileSync(abs)
-    b[b.length - 10]! ^= 0xff
-    fs.writeFileSync(abs, b)
+    fs.writeFileSync(abs, fs.readFileSync(abs).subarray(0, 100))
     const r = await checkForDeletion(v, assetId, device, paths, atSave)
     expect(r).toMatchObject({ ok: false })
-    if (!r.ok) expect(r.reason).toMatch(/no longer matches its checksum/)
+    if (!r.ok) expect(r.reason).toMatch(/not the size it was saved at/)
+    fs.rmSync(abs)
+    const gone = await checkForDeletion(v, assetId, device, paths, atSave)
+    if (!gone.ok) expect(gone.reason).toMatch(/missing from the vault/)
+    expect(gone.ok).toBe(false)
   })
 
   it('keeps it if the phone file changed since the save', async () => {
@@ -93,12 +103,11 @@ describe('checking an item three times before it may leave the phone', () => {
     if (!r.ok) expect(r.reason).toMatch(/IMG_0001\.MOV.*(doesn't match any copy|no source identity)/)
   })
 
-  it('keeps it if the phone file reads back different bytes', async () => {
-    const { assetId, paths, recipe } = await savedFromPhone()
-    fs.writeFileSync(path.join(s.deviceRoot, ...recipe.split('/').filter(Boolean)), Buffer.from('<?xml version="1.0"?><plist><dict>x</dict></plist>'))
-    // No record from the save, so only the bytes can tell.
+  it('keeps it if the save recorded nothing about a phone file', async () => {
+    const { assetId, paths } = await savedFromPhone()
     const r = await checkForDeletion(v, assetId, device, paths, new Map())
     expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.reason).toMatch(/no source identity/)
   })
 
   it('keeps it if the item was deleted or hidden in the vault meanwhile', async () => {

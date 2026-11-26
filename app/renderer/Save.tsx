@@ -180,7 +180,7 @@ export function StatusBar({ state }: { state: AppState }) {
           <span className="bar">
             <span style={{ width: `${savePercent(s)}%` }} />
           </span>
-          <span className="status-eta">{s.phase === 'checking-deletion' ? 'Triple-checking before iPhone deletion…' : s.phase === 'deleting' ? 'Deleting verified iPhone originals…' : s.phase === 'recycling-originals' ? 'Checking each original, then moving it to the Recycle Bin…' : <>{s.phase === 'verifying' ? 'Checking… · ' : ''}{remainingLabel(s.etaMs)}</>}</span>
+          <span className="status-eta">{s.phase === 'checking-deletion' ? 'Checking before iPhone deletion…' : s.phase === 'deleting' ? 'Deleting verified iPhone originals…' : s.phase === 'recycling-originals' ? 'Checking each original, then moving it to the Recycle Bin…' : <>{s.phase === 'verifying' ? 'Checking… · ' : ''}{remainingLabel(s.etaMs)}</>}</span>
           {s.current && (
             <span className="muted small current" title={s.current}>
               {s.current}

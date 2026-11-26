@@ -43,7 +43,7 @@ describe.skipIf(process.platform !== 'win32')('Windows delete wrapper', () => {
   it('rejects pre-cancelled verification without invoking a Windows helper', async () => {
     const controller = new AbortController()
     controller.abort()
-    await expect(wpdInventory(udid, [object.name], controller.signal)).rejects.toThrow()
+    await expect(wpdInventory(udid, [object.name], [object.bytes], controller.signal)).rejects.toThrow()
     expect(execFile).not.toHaveBeenCalled()
   })
 

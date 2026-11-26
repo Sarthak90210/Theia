@@ -2,16 +2,15 @@ import path from 'node:path'
 import type { DeviceSource } from '../device/types.ts'
 import type { OpenVault } from '../vault/vault.ts'
 import type { SaveItem } from '../vault/save.ts'
-import type { DecodeResult } from '../verify/decode.ts'
 import { checkForDeletion, logDeletion, type CheckedFile } from './phone-cleanup.ts'
 import type { PhoneObject, WpdInventory } from '../device/wpd.ts'
 
 export interface CleanupResult { deleted: number; kept: number; reasons: { item: string; reason: string }[] }
 export interface CleanupDeps {
-  inventory(udid: string, names: string[], signal?: AbortSignal): Promise<WpdInventory>
+  inventory(udid: string, names: string[], sizes: number[], signal?: AbortSignal): Promise<WpdInventory>
   hash(udid: string, object: PhoneObject, signal?: AbortSignal): Promise<{ object: PhoneObject; bytes: number; sha256: string }>
+  /** Compares each phone object and its locked vault copy to `sha256`, then deletes. */
   remove(udid: string, files: { object: PhoneObject; sha256: string; bytes: number; destination: string }[], signal?: AbortSignal): Promise<{ deleted: Set<string>; failed: Map<string, string> }>
-  decode(file: string, mime: string): Promise<DecodeResult>
   paths(item: SaveItem): Promise<string[]>
   progress(stage: 'checking-deletion' | 'deleting', item: string): void
   signal?: AbortSignal
@@ -24,7 +23,10 @@ export interface CleanupDeps {
  */
 export const CONVERTED_HINT = 'If the iPhone converts photos for computers, set Settings › Photos › Transfer to Mac or PC to Keep Originals, then try again.'
 
-/** All selected items are checked before the first driver deletion is requested. */
+/**
+ * All selected items pass the cheap checks before the first driver deletion is
+ * requested. The bytes are compared once, by `remove`, right before it deletes.
+ */
 export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: DeviceSource, items: SaveItem[],
   assets: Record<string, number>, deps: CleanupDeps): Promise<CleanupResult> {
   const result: CleanupResult = { deleted: 0, kept: 0, reasons: [] }
@@ -44,21 +46,29 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
       const snapshots = new Map(item.files.filter(f => f.sourcePath && f.size !== null && f.sourceMtimeMs !== undefined)
         .map(f => [f.sourcePath!, {size:f.size!,mtimeMs:f.sourceMtimeMs!}]))
       const paths = await deps.paths(item)
-      const checked = await checkForDeletion(vault, assetId, device, paths, snapshots, deps.signal, deps.decode)
+      const checked = await checkForDeletion(vault, assetId, device, paths, snapshots, deps.signal)
       if (!checked.ok) throw new Error(checked.reason)
       if (inventoryFailure) throw inventoryFailure
       if (!inventory) {
-        try { inventory = await deps.inventory(udid, items.flatMap(i => i.files.map(f => f.name)), deps.signal) }
+        const files = items.flatMap(i => i.files)
+        try { inventory = await deps.inventory(udid, files.map(f => f.name), files.flatMap(f => f.size ? [f.size] : []), deps.signal) }
         catch (e) { inventoryFailure = e as Error; throw e }
       }
       if (!inventory.deleteSupported) throw new Error('Windows reports that this iPhone connection doesn\'t allow deleting files.')
       const objects: PhoneObject[] = []
       for (const file of checked.files) {
-        const candidates = inventory.objects.filter(o => o.canDelete && o.name.toLowerCase() === file.name.toLowerCase() && o.bytes === file.size)
-        const matches: PhoneObject[] = []
-        for (const candidate of candidates) {
-          const current = await deps.hash(udid, candidate, deps.signal)
-          if (current.bytes === file.size && current.sha256 === file.sha256) matches.push(current.object)
+        // Same size and type. Windows may show the file under a name of its own
+        // (QASB6955.JPEG for IMG_3609.JPEG), so the name only breaks ties.
+        const ext = path.extname(file.name).toLowerCase()
+        const candidates = inventory.objects.filter(o => o.canDelete && o.bytes === file.size && path.extname(o.name).toLowerCase() === ext)
+        const named = candidates.filter(o => o.name.toLowerCase() === file.name.toLowerCase())
+        // One candidate needs no read: the deletion compares its bytes.
+        const matches: PhoneObject[] = candidates.length === 1 ? [candidates[0]!] : named.length === 1 ? [named[0]!] : []
+        if (!matches.length && candidates.length > 1) {
+          for (const candidate of candidates) {
+            const current = await deps.hash(udid, candidate, deps.signal)
+            if (current.bytes === file.size && current.sha256 === file.sha256) matches.push(current.object)
+          }
         }
         if (matches.length !== 1) throw new Error(`${file.name}: Windows did not expose one unique, byte-identical original that can be deleted. ${CONVERTED_HINT}`)
         if (objects.some(o => o.objectId === matches[0]!.objectId) || plans.some(p => p.objects.some(o => o.objectId === matches[0]!.objectId))) throw new Error('A Windows object was matched more than once.')
@@ -77,7 +87,7 @@ export async function cleanupSavedPhone(vault: OpenVault, udid: string, device: 
         if (current.size !== file.size || current.mtimeMs !== file.sourceMtimeMs) throw new Error(`${file.name} changed after verification.`)
       }
       // If recording authorization fails, no delete call is made. The driver
-      // then holds read-only backup handles while it rehashes and deletes.
+      // then locks the vault copies, compares both sides once and deletes.
       logDeletion(log, { at:new Date().toISOString(),phone:udid,item:`${plan.item.key}:verified-before-delete`,files:plan.files })
       deps.progress('deleting', plan.item.files[0]?.name ?? plan.item.key)
       const removed = await deps.remove(udid, plan.files.map((file,i) => ({object:plan.objects[i]!,sha256:file.sha256,bytes:file.size,destination:file.destination})), deps.signal)

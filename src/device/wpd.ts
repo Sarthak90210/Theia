@@ -80,11 +80,17 @@ async function run<T>(request: object, signal?: AbortSignal, timeout = 600_000):
   }
 }
 
-/** Enumerates only the device whose serial/PNP instance exactly identifies the AFC phone. */
-export async function wpdInventory(udid: string, names: string[], signal?: AbortSignal): Promise<WpdInventory> {
+/**
+ * Enumerates only the device whose serial/PNP instance exactly identifies the
+ * AFC phone, returning the files with one of these names or sizes. Sizes too,
+ * because Apple's Windows driver gives some files names of its own: a photo
+ * that came from another app is IMG_3609.JPEG over AFC and QASB6955.JPEG here.
+ */
+export async function wpdInventory(udid: string, names: string[], sizes: number[], signal?: AbortSignal): Promise<WpdInventory> {
   const identity = normalizePhoneIdentity(udid)
   if (!names.length || names.some(name => !name || /[\\/\0]/.test(name))) throw new Error('Choose specific iPhone filenames to verify.')
-  const result = await run<WpdInventory>({ op: 'inventory', udid: identity, names: [...new Set(names)] }, signal)
+  if (sizes.some(size => !Number.isSafeInteger(size) || size <= 0)) throw new Error('Choose specific iPhone file sizes to verify.')
+  const result = await run<WpdInventory>({ op: 'inventory', udid: identity, names: [...new Set(names)], sizes: [...new Set(sizes)] }, signal)
   if (!result.deviceId || !result.serial || !Array.isArray(result.objects) || typeof result.deleteSupported !== 'boolean') {
     throw new Error('Windows could not establish the selected iPhone identity.')
   }

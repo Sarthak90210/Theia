@@ -10,22 +10,25 @@ Delete after save is available only for complete iPhone items. It is off by
 default, resets after every choice, and requires an explicit warning dialog.
 Individual burst-frame saves and vault-to-vault saves cannot delete the phone.
 
-Before deletion, Theia requires a complete successful save mapping. It reads
-every saved file again, compares every iPhone original and companion file by
-SHA-256 and size, verifies stable modification times, and fully decodes the
-saved photos and videos. Unsupported RAW decoding, malformed edit recipes,
-missing files, source changes and cancellation block deletion of that item.
-It refreshes the phone database after saving and rereads companion listings.
+Before deletion, Theia requires a complete successful save mapping. Without
+reading any file contents, it checks that the save verified every file, that
+each saved copy is still there at its saved size, that every iPhone original
+and companion file is unchanged since the save and has its own saved copy, and
+that nothing was cancelled. It refreshes the phone database after saving and
+rereads companion listings.
 
 Windows Portable Devices must identify the exact AFC UDID. A Windows object
-must have a unique persistent identity, exact name/size and identical content.
-Transcoded Windows representations are refused. The helper holds read-only
-backup handles that disallow writes, replacement and deletion, rehashes all
-members before the first delete, then targets verified object IDs without
-recursion. It confirms absence afterward. Partial or uncertain outcomes are
-reported explicitly and never retried automatically. A durable JSON-lines
-audit in the destination vault records authorization before driver deletion.
-Windows deletion is not promised to be recoverable and may sync through iCloud.
+must have a unique persistent identity and exact name and size. The bytes are
+compared once, immediately before deletion: the helper opens each saved copy
+with a read-only handle that disallows writes, replacement and deletion, hashes
+it and the Windows object, and requires both to match the SHA-256 recorded at
+save. Transcoded Windows representations are refused. With every member of an
+item matched and its copies still locked, it targets the verified object IDs
+without recursion and confirms their absence by listing the folders they were
+in. Partial or uncertain outcomes are reported explicitly and never retried
+automatically. A durable JSON-lines audit in the destination vault records
+authorization before driver deletion. Windows deletion is not promised to be
+recoverable and may sync through iCloud.
 No real iPhone photos were deleted during development qualification.
 
 Vault Hidden and Recently Deleted encrypt media with per-file X25519/HKDF

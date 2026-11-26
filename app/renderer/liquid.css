@@ -298,7 +298,6 @@ button:active:not(:disabled) { opacity: 0.82; }
 
 @media (prefers-reduced-motion: reduce) {
   .tab-thumb, .floating-bottom, .toast, .menu, .preferences, .confirm-dialog, .modal-scrim { transition: none !important; animation: none !important; }
-  button:active:not(:disabled) { transform: none; }
 }
 /* Liquid Glass off, or Windows asking for less transparency: solid panels. */
 :root[data-glass='frosted'] .glass.glass-surface--fallback,

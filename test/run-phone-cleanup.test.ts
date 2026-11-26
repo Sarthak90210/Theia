@@ -24,19 +24,24 @@ async function fixture() {
   const object={objectId:'one',persistentId:'persistent-one',name:'IMG_0001.JPG',bytes:bytes.length,path:'\\Internal Storage\\IMG_0001.JPG',canDelete:true}
   const remove=vi.fn(async()=>({deleted:new Set(['one']),failed:new Map<string,string>()}))
   const deps:CleanupDeps={inventory:vi.fn(async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[object]})),
-    hash:vi.fn(async()=>({object,bytes:bytes.length,sha256:row.sha256})),remove,decode:vi.fn(async()=>({status:'ok' as const})),
+    hash:vi.fn(async()=>({object,bytes:bytes.length,sha256:row.sha256})),remove,
     paths:vi.fn(async()=>[p]),progress:vi.fn()}
   return {item,device,saved,object,deps,remove,p}
 }
 
 describe('verified iPhone cleanup orchestration',()=>{
-  it('checks source, saved bytes and decode before one driver delete, and writes an audit',async()=>{
+  it('reads nothing ahead, and hands the driver delete the checksum recorded at save, then writes an audit',async()=>{
     const f=await fixture()
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r).toMatchObject({deleted:1,kept:0})
-    expect(f.deps.decode).toHaveBeenCalledOnce()
-    expect(f.deps.hash).toHaveBeenCalledOnce()
+    // One object with that name and size: the delete compares its bytes, nothing before it.
+    expect(f.deps.hash).not.toHaveBeenCalled()
     expect(f.remove).toHaveBeenCalledOnce()
+    const row=v.db.prepare('SELECT path, sha256, bytes FROM file').get() as {path:string;sha256:string;bytes:number}
+    const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{objectId:string};sha256:string;bytes:number;destination:string}[]]
+    expect(files).toHaveLength(1)
+    expect(files[0]).toMatchObject({object:{objectId:'one'},sha256:row.sha256,bytes:row.bytes})
+    expect(fs.realpathSync(files[0]!.destination)).toBe(fs.realpathSync(path.join(v.layout.media,...row.path.split('/'))))
     const log=fs.readFileSync(path.join(path.dirname(v.layout.db),'iphone-cleanup.jsonl'),'utf8')
     expect(log).toContain('verified-before-delete')
     expect(log).toContain('U1:deleted')
@@ -46,13 +51,33 @@ describe('verified iPhone cleanup orchestration',()=>{
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],{},f.deps)
     expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
   })
-  it('keeps an original when its saved copy cannot be fully decoded',async()=>{
-    const f=await fixture();f.deps.decode=async()=>({status:'unchecked',detail:'RAW decoder unavailable'})
+  it('tells same-name, same-size Windows objects apart by their bytes',async()=>{
+    const f=await fixture()
+    const other={...f.object,objectId:'two',persistentId:'persistent-two',path:'\Internal Storage\Other\IMG_0001.JPG'}
+    const sha=(v.db.prepare('SELECT sha256 FROM file').get() as {sha256:string}).sha256
+    f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[other,f.object]})
+    f.deps.hash=vi.fn(async(_udid:string,object:typeof f.object)=>({object,bytes:object.bytes,sha256:object.objectId==='one'?sha:'0'.repeat(64)}))
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
-    expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
+    expect(r).toMatchObject({deleted:1,kept:0});expect(f.deps.hash).toHaveBeenCalledTimes(2)
+    const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{objectId:string}}[]]
+    expect(files.map(x=>x.object.objectId)).toEqual(['one'])
   })
-  it('refuses a Windows representation with different bytes',async()=>{
-    const f=await fixture();f.deps.hash=async()=>({object:f.object,bytes:f.object.bytes,sha256:'0'.repeat(64)})
+  it('finds an original Windows shows under a name of its own, by its size and type',async()=>{
+    const f=await fixture()
+    // Apple's driver lists a photo from another app as QASB6955.JPEG, not IMG_3609.JPEG.
+    const renamed={...f.object,name:'QASB6955.JPG',path:'\\Internal Storage\\202604_a\\QASB6955.JPG'}
+    const inventory=vi.fn(async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[renamed]}))
+    f.deps.inventory=inventory
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:1,kept:0})
+    expect(inventory).toHaveBeenCalledWith('phone',['IMG_0001.JPG'],[f.object.bytes],undefined)
+    const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{name:string}}[]]
+    expect(files.map(x=>x.object.name)).toEqual(['QASB6955.JPG'])
+  })
+  it('keeps an original Windows only shows converted (a different size or type)',async()=>{
+    const f=await fixture()
+    f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[
+      {...f.object,bytes:f.object.bytes+517},{...f.object,objectId:'two',persistentId:'persistent-two',name:'IMG_0001.HEIC'}]})
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
   })
@@ -66,7 +91,7 @@ describe('verified iPhone cleanup orchestration',()=>{
   })
   it('does not delete when cancellation arrives during verification',async()=>{
     const f=await fixture(),abort=new AbortController();f.deps.signal=abort.signal
-    f.deps.decode=async()=>{abort.abort();return {status:'ok'}}
+    f.deps.paths=async()=>{abort.abort();return [f.p]}
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
   })

@@ -65,7 +65,6 @@ import { SettingsStore } from './settings.ts'
 import { folderBytes, validateVaultDeletion } from '../../src/vault/manage.ts'
 import { cleanupSavedPhone } from '../../src/gallery/run-phone-cleanup.ts'
 import { wpdInventory, wpdHashObject, wpdDeleteVerified } from '../../src/device/wpd.ts'
-import { checkCleanupDecode } from '../../src/verify/cleanup-decode.ts'
 import type { DeviceSource } from '../../src/device/types.ts'
 import type { SaveAlbum, SaveItem } from '../../src/vault/save.ts'
 import { scanFolderForImport, scanPathsForImport } from '../../src/vault/import-folder.ts'
@@ -1537,7 +1536,6 @@ export class GalleryService {
           await session.load()
           cleanup = await cleanupSavedPhone(target.vault, session.udid, device, items, result.assets, {
             inventory: wpdInventory, hash: wpdHashObject, remove: wpdDeleteVerified,
-            decode: (file, mime) => checkCleanupDecode(file, mime, this.heic, abort.signal),
             paths: item => currentPhonePaths(session, device!, item), signal: abort.signal,
             progress: (phase, current) => {
               this.save = {status:'running',target:name,itemsDone:result.saved + result.alreadyThere,itemsTotal:items.length,
