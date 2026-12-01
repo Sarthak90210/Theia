@@ -156,6 +156,41 @@ describe('phone session', () => {
     expect(dbDirs).toHaveLength(1)
   })
 
+  it('reads the library again before a clean-up only when the phone changed its Photos database', async () => {
+    const fake = await phone(1)
+    const session = await open({ device: fake, udid: 'U', name: 'Fake', cacheRoot: path.join(s.dir, 'cache'), heic: noHeic })
+    // Unchanged: no 200 MB copy.
+    expect(await session.refresh()).toBe(false)
+    expect(session.library.assets.map((a) => a.key)).toEqual(['U1'])
+    // The phone took a photo while Theia was saving: read again, and it is there.
+    const file = path.join(s.deviceRoot, 'PhotoData', 'Photos.sqlite')
+    const db = new Database(file)
+    db.prepare(`INSERT INTO ZASSET VALUES (2, 'U2', 'DCIM/100APPLE', 'IMG_0002.HEIC', ?, 0, 0, 0, 0, 0, 0, 640, 480, 0, -180, -180, 0, NULL)`)
+      .run(toAppleSeconds(Date.parse('2026-01-05T11:00:00Z')))
+    db.close()
+    fs.writeFileSync(path.join(s.deviceRoot, 'DCIM', '100APPLE', 'IMG_0002.HEIC'), Buffer.alloc(100))
+    const later = new Date(Date.now() + 5000)
+    fs.utimesSync(file, later, later)
+    expect(session.asset('U2')).toBeUndefined()
+    expect(await session.refresh()).toBe(true)
+    expect(session.asset('U2')).toBeDefined()
+    expect(await session.refresh()).toBe(false)
+  })
+
+  it('always reads a library still loading in stages again', async () => {
+    const fake = await phone()
+    const dcim = path.join(s.deviceRoot, 'DCIM')
+    for (const folder of ['101APPLE', '102APPLE', '103APPLE']) fs.mkdirSync(path.join(dcim, folder))
+    // Only the newest folders are read at first; one of them holds a photo, so the rest wait.
+    fs.renameSync(path.join(dcim, '100APPLE', 'IMG_0002.HEIC'), path.join(dcim, '103APPLE', 'IMG_0002.HEIC'))
+    const db = new Database(path.join(s.deviceRoot, 'PhotoData', 'Photos.sqlite'))
+    db.prepare("UPDATE ZASSET SET ZDIRECTORY = 'DCIM/103APPLE' WHERE ZUUID = 'U2'").run()
+    db.close()
+    const session = await open({ device: fake, udid: 'U', name: 'Fake', cacheRoot: path.join(s.dir, 'cache'), heic: noHeic, progressive: true })
+    expect(session.indexing).toBe(true)
+    expect(await session.refresh()).toBe(true)
+  })
+
   it('reconnects when the phone drops the connection, and carries on', async () => {
     const fake = await phone()
     const first = new Link(fake)

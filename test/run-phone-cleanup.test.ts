@@ -22,11 +22,14 @@ async function fixture() {
   const saved=await saveToVault(v,[item],[])
   const row=v.db.prepare('SELECT sha256 FROM file').get() as {sha256:string}
   const object={objectId:'one',persistentId:'persistent-one',name:'IMG_0001.JPG',bytes:bytes.length,path:'\\Internal Storage\\IMG_0001.JPG',canDelete:true}
-  const remove=vi.fn(async()=>({deleted:new Set(['one']),failed:new Map<string,string>()}))
+  // Like the phone: an accepted delete removes the file.
+  const local=path.join(s.deviceRoot,...p.split('/'))
+  const remove=vi.fn(async(_files:{object:{objectId:string}}[])=>{fs.rmSync(local,{force:true});return {requested:new Set(['one']),failed:new Map<string,string>()}})
+  const confirm=vi.fn(async(objects:{objectId:string}[])=>new Set(objects.map(o=>o.objectId)))
   const deps:CleanupDeps={inventory:vi.fn(async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[object]})),
-    hash:vi.fn(async()=>({object,bytes:bytes.length,sha256:row.sha256})),remove,
+    hash:vi.fn(async()=>({object,bytes:bytes.length,sha256:row.sha256})),remove,confirm,
     paths:vi.fn(async()=>[p]),progress:vi.fn()}
-  return {item,device,saved,object,deps,remove,p}
+  return {item,device,saved,object,deps,remove,confirm,p,local,bytes,sha256:row.sha256}
 }
 
 describe('verified iPhone cleanup orchestration',()=>{
@@ -38,7 +41,7 @@ describe('verified iPhone cleanup orchestration',()=>{
     expect(f.deps.hash).not.toHaveBeenCalled()
     expect(f.remove).toHaveBeenCalledOnce()
     const row=v.db.prepare('SELECT path, sha256, bytes FROM file').get() as {path:string;sha256:string;bytes:number}
-    const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{objectId:string};sha256:string;bytes:number;destination:string}[]]
+    const [files]=f.remove.mock.calls[0] as unknown as [{object:{objectId:string};sha256:string;bytes:number;destination:string}[]]
     expect(files).toHaveLength(1)
     expect(files[0]).toMatchObject({object:{objectId:'one'},sha256:row.sha256,bytes:row.bytes})
     expect(fs.realpathSync(files[0]!.destination)).toBe(fs.realpathSync(path.join(v.layout.media,...row.path.split('/'))))
@@ -56,10 +59,10 @@ describe('verified iPhone cleanup orchestration',()=>{
     const other={...f.object,objectId:'two',persistentId:'persistent-two',path:'\Internal Storage\Other\IMG_0001.JPG'}
     const sha=(v.db.prepare('SELECT sha256 FROM file').get() as {sha256:string}).sha256
     f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[other,f.object]})
-    f.deps.hash=vi.fn(async(_udid:string,object:typeof f.object)=>({object,bytes:object.bytes,sha256:object.objectId==='one'?sha:'0'.repeat(64)}))
+    f.deps.hash=vi.fn(async(object:typeof f.object)=>({object,bytes:object.bytes,sha256:object.objectId==='one'?sha:'0'.repeat(64)}))
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r).toMatchObject({deleted:1,kept:0});expect(f.deps.hash).toHaveBeenCalledTimes(2)
-    const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{objectId:string}}[]]
+    const [files]=f.remove.mock.calls[0] as unknown as [{object:{objectId:string}}[]]
     expect(files.map(x=>x.object.objectId)).toEqual(['one'])
   })
   it('finds an original Windows shows under a name of its own, by its size and type',async()=>{
@@ -70,8 +73,8 @@ describe('verified iPhone cleanup orchestration',()=>{
     f.deps.inventory=inventory
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r).toMatchObject({deleted:1,kept:0})
-    expect(inventory).toHaveBeenCalledWith('phone',['IMG_0001.JPG'],[f.object.bytes],undefined)
-    const [,files]=f.remove.mock.calls[0] as unknown as [string,{object:{name:string}}[]]
+    expect(inventory).toHaveBeenCalledWith(['IMG_0001.JPG'],[f.object.bytes],undefined)
+    const [files]=f.remove.mock.calls[0] as unknown as [{object:{name:string}}[]]
     expect(files.map(x=>x.object.name)).toEqual(['QASB6955.JPG'])
   })
   it('keeps an item whose bytes were already in the vault from another source, and says so',async()=>{
@@ -112,7 +115,7 @@ describe('verified iPhone cleanup orchestration',()=>{
     const f=await fixture()
     const duplicate={...f.object,objectId:'two',persistentId:'persistent-two'}
     f.deps.inventory=async()=>({deviceId:'device',serial:'serial',deleteSupported:true,objects:[f.object,duplicate]})
-    f.deps.hash=async(_udid,object)=>({object,bytes:object.bytes,sha256:(v.db.prepare('SELECT sha256 FROM file').get() as {sha256:string}).sha256})
+    f.deps.hash=async(object)=>({object,bytes:object.bytes,sha256:(v.db.prepare('SELECT sha256 FROM file').get() as {sha256:string}).sha256})
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
   })
@@ -129,8 +132,57 @@ describe('verified iPhone cleanup orchestration',()=>{
     expect(r.kept).toBe(1);expect(f.remove).not.toHaveBeenCalled()
   })
   it('reports partial driver failure instead of claiming the item was deleted',async()=>{
-    const f=await fixture();f.deps.remove=async()=>({deleted:new Set(),failed:new Map([['one','Driver refused']])})
+    const f=await fixture();f.deps.remove=async()=>({requested:new Set<string>(),failed:new Map([['one','Driver refused']])})
     const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
     expect(r).toMatchObject({deleted:0,kept:1});expect(r.reasons[0]?.reason).toContain('Driver refused')
+  })
+  it('confirms a batch with one listing and records the deletions together',async()=>{
+    const f=await fixture()
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:1,kept:0})
+    expect(f.confirm).toHaveBeenCalledOnce()
+    expect((f.confirm.mock.calls[0]![0] as {objectId:string}[]).map(o=>o.objectId)).toEqual(['one'])
+    // Before the delete the record is on disk; after confirmation the deletion is recorded.
+    const lines=fs.readFileSync(path.join(path.dirname(v.layout.db),'iphone-cleanup.jsonl'),'utf8').trim().split('\n').map(l=>JSON.parse(l).item)
+    expect(lines).toEqual(['U1:verified-before-delete','U1:deleted'])
+  })
+  it('does not count a delete Windows accepted while the photo is still listed',async()=>{
+    const f=await fixture();f.deps.confirm=async()=>new Set()
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:0,kept:1});expect(r.reasons[0]?.reason).toMatch(/still listed/)
+    const log=fs.readFileSync(path.join(path.dirname(v.layout.db),'iphone-cleanup.jsonl'),'utf8')
+    expect(log).not.toContain('U1:deleted')
+  })
+  it('reports an unconfirmed outcome when the confirming listing fails',async()=>{
+    const f=await fixture();f.deps.confirm=async()=>{throw new Error('The phone connection stopped.')}
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:0,kept:1});expect(r.reasons[0]?.reason).toMatch(/unconfirmed.*connection stopped/)
+  })
+  it('still confirms what Windows accepted when the run is cancelled during deletion',async()=>{
+    const f=await fixture(),abort=new AbortController();f.deps.signal=abort.signal
+    f.deps.remove=async()=>{abort.abort();fs.rmSync(f.local);return {requested:new Set(['one']),failed:new Map<string,string>()}}
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:1,kept:0});expect(f.confirm).toHaveBeenCalledOnce()
+  })
+  it('keeps a photo edited on the iPhone without asking Windows to delete it',async()=>{
+    // Apple's driver reports success for these and leaves them on the phone.
+    const f=await fixture()
+    const r=await cleanupSavedPhone(v,'phone',f.device,[{...f.item,edited:true}],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:0,kept:1});expect(r.reasons[0]?.reason).toMatch(/edited on the iPhone/)
+    expect(f.remove).not.toHaveBeenCalled();expect(f.deps.inventory).not.toHaveBeenCalled()
+  })
+  it('does not count a delete Windows confirmed while the phone still has the file',async()=>{
+    const f=await fixture()
+    f.deps.remove=async()=>({requested:new Set(['one']),failed:new Map<string,string>()})
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:0,kept:1});expect(r.reasons[0]?.reason).toMatch(/iPhone still has it/)
+    const log=fs.readFileSync(path.join(path.dirname(v.layout.db),'iphone-cleanup.jsonl'),'utf8')
+    expect(log).not.toContain('U1:deleted')
+  })
+  it('gives the phone a moment to drop a deleted file before calling it still there',async()=>{
+    const f=await fixture()
+    f.deps.remove=async()=>{setTimeout(()=>fs.rmSync(f.local),300);return {requested:new Set(['one']),failed:new Map<string,string>()}}
+    const r=await cleanupSavedPhone(v,'phone',f.device,[f.item],f.saved.assets,f.deps)
+    expect(r).toMatchObject({deleted:1,kept:0})
   })
 })

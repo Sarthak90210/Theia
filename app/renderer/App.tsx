@@ -311,8 +311,15 @@ export function App() {
     [list],
   )
 
+  /** A day, month or year's Select: adds it to what is selected, or takes it out when all of it already is. */
   const selectRange = (start: number, end: number) => {
-    setSelected(new Set(keysAll.slice(start, end)))
+    const keys = keysAll.slice(start, end)
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (keys.every((k) => prev.has(k))) for (const k of keys) next.delete(k)
+      else for (const k of keys) next.add(k)
+      return next
+    })
     anchor.current = start
   }
 
@@ -543,6 +550,7 @@ export function App() {
         scrollTo={scrollTo}
         onSelect={onSelect}
         onSelectRange={selectRange}
+        onSelectKeys={setSelected}
         onSelectAll={() => partialPhone ? setNotice('The full phone library must be loaded to select all.') : setSelected(new Set(keysAll))}
         preserveAnchor={isPhone}
         onClear={stopSelecting}

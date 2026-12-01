@@ -110,6 +110,24 @@ export function groups(items: GalleryItem[], view: Exclude<View, 'all'>): Group[
   return out
 }
 
+/**
+ * Indices of the tiles a dragged selection box touches. The box is in the
+ * grid's content coordinates (scrolled content, not the window), so it keeps
+ * working while the grid scrolls under the pointer.
+ */
+export function tilesInBox(layout: Layout, box: { left: number; top: number; right: number; bottom: number }): number[] {
+  const out: number[] = []
+  const step = layout.tile + layout.gap
+  for (const row of visibleRows(layout.rows, box.top, box.bottom)) {
+    if (row.kind !== 'tiles' || row.top > box.bottom || row.top + row.height < box.top) continue
+    for (let i = row.start; i < row.end; i++) {
+      const left = SIDE + (i - row.start) * step
+      if (left <= box.right && left + layout.tile >= box.left) out.push(i)
+    }
+  }
+  return out
+}
+
 /** The rows that overlap [from, to), found by binary search. */
 export function visibleRows(rows: Row[], from: number, to: number): Row[] {
   let lo = 0

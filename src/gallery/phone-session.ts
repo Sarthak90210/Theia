@@ -113,6 +113,8 @@ export class PhoneSession {
   private readonly waiting: (() => void)[] = []
   /** File name of the largest preview, learned from the first item that had one. */
   private previewName: string | null = null
+  /** Size and time of the phone's Photos database and its -wal when this library was read; null when unknown. */
+  private dbStamp: string | null = null
 
   private constructor(private readonly opts: PhoneSessionOptions) {
     this.device = opts.device
@@ -132,6 +134,33 @@ export class PhoneSession {
   async load(): Promise<void> {
     await this.indexTask
     await this.loadLibrary(false)
+  }
+
+  /**
+   * The same, but only reads the library again when the phone's Photos
+   * database has changed since it was read: a complete reread copies the
+   * whole database (200 MB, about 7 s). Its size and time say whether it has.
+   * Returns whether it read it again.
+   */
+  async refresh(): Promise<boolean> {
+    await this.indexTask
+    // A library still loading in stages is partial, so it is always read again.
+    if (this.platform === 'iphone' && !this.indexing && !this.pendingIndex && !this.indexError && this.dbStamp !== null) {
+      const now = await this.photosDbStamp().catch(() => null)
+      if (now !== null && now === this.dbStamp) return false
+    }
+    await this.loadLibrary(false)
+    return true
+  }
+
+  private async photosDbStamp(): Promise<string> {
+    const parts: string[] = []
+    for (const suffix of ['', '-wal']) {
+      const st = await this.io((d) => d.stat(`${PHOTOS_DB}${suffix}`)).catch(() => null)
+      parts.push(st ? `${st.size}:${st.mtimeMs}` : 'none')
+    }
+    if (parts[0] === 'none') throw new Error('The Photos database is not readable.')
+    return parts.join('|')
   }
 
   finishIndexing(changed: () => void): Promise<void> {
@@ -154,6 +183,8 @@ export class PhoneSession {
     const dbDir = fs.mkdtempSync(path.join(this.dir, 'db-'))
     const local = path.join(dbDir, 'Photos.sqlite')
     let next: Database.Database | null = null
+    // Taken before the copy: a change during it then counts as a change.
+    const stamp = await this.photosDbStamp().catch(() => null)
     try {
       // The -wal holds recent changes not yet folded into the main file. Without
       // it, the newest photos would be missing.
@@ -207,6 +238,7 @@ export class PhoneSession {
     }
     const previous = this.db
     this.db = next
+    this.dbStamp = stamp
     previous?.close()
     for (const entry of fs.readdirSync(this.dir)) {
       if (/^db(-.+)?$/.test(entry) && entry !== path.basename(dbDir)) removeQuietly(path.join(this.dir, entry))

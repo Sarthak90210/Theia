@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GalleryItem } from '../src/gallery/types.ts'
-import { groups, layoutGrid, rowOf, visibleRows } from '../app/renderer/layout.ts'
+import { groups, layoutGrid, rowOf, SIDE, tilesInBox, visibleRows } from '../app/renderer/layout.ts'
 
 const DAY = 86_400_000
 const base = Date.UTC(2026, 0, 10, 12) // noon UTC, 10 Jan 2026
@@ -57,5 +57,34 @@ describe('grid layout', () => {
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.length).toBeLessThan(10)
     for (const r of rows) expect(r.top + r.height >= 5000 && r.top < 5600).toBe(true)
+  })
+})
+
+describe('drag selection box', () => {
+  const items = Array.from({ length: 23 }, (_, i) => item(i, base + i))
+  const l = layoutGrid(items, 'all', 1000, 5)
+  const step = l.tile + l.gap
+  const rows = l.rows.filter((r) => r.kind === 'tiles')
+
+  it('takes every tile the box touches, across rows', () => {
+    // From the middle of row 0, column 1, to the middle of row 2, column 3.
+    const box = { left: SIDE + step + l.tile / 2, top: rows[0]!.top + l.tile / 2, right: SIDE + 3 * step + l.tile / 2, bottom: rows[2]!.top + l.tile / 2 }
+    expect(tilesInBox(l, box)).toEqual([1, 2, 3, 6, 7, 8, 11, 12, 13])
+  })
+
+  it('takes nothing for a box in the gap between tiles', () => {
+    const left = SIDE + l.tile + 1
+    expect(tilesInBox(l, { left, right: left + l.gap - 2, top: rows[0]!.top, bottom: rows[0]!.top + 10 })).toEqual([])
+  })
+
+  it('stops at the last tile of a short row', () => {
+    const last = rows.at(-1)!
+    expect(tilesInBox(l, { left: 0, right: 1000, top: last.top + 1, bottom: last.top + 2 })).toEqual([20, 21, 22])
+  })
+
+  it('skips day headers between groups', () => {
+    const days = [item(0, base), item(1, base + 1), item(2, base + DAY), item(3, base + DAY + 1)]
+    const g = layoutGrid(days, 'days', 1000, 5)
+    expect(tilesInBox(g, { left: 0, right: 1000, top: 0, bottom: g.height })).toEqual([0, 1, 2, 3])
   })
 })

@@ -65,7 +65,7 @@ import { PACE_REST, type AppSettings } from '../shared/settings.ts'
 import { SettingsStore } from './settings.ts'
 import { folderBytes, validateVaultDeletion } from '../../src/vault/manage.ts'
 import { cleanupSavedPhone } from '../../src/gallery/run-phone-cleanup.ts'
-import { wpdInventory, wpdHashObject, wpdDeleteVerified } from '../../src/device/wpd.ts'
+import { WpdSession } from '../../src/device/wpd.ts'
 import type { DeviceSource } from '../../src/device/types.ts'
 import type { SaveAlbum, SaveItem } from '../../src/vault/save.ts'
 import { scanFolderForImport, scanPathsForImport } from '../../src/vault/import-folder.ts'
@@ -1502,7 +1502,7 @@ export class GalleryService {
         const s = this.phone(req.source)
         phoneSession = s
         // A library still loading in stages is partial: make it whole first. A
-        // whole one is reread before the clean-up anyway (7 s for 200 MB).
+        // whole one is reread before the clean-up only if the phone changed it.
         if (req.deleteAfterSave && (s.indexing || s.indexError)) await s.load()
         steps.lap('reading the phone library')
         // Its own connection: the gallery keeps browsing on the other one.
@@ -1545,19 +1545,26 @@ export class GalleryService {
         if (checkpoint[0]?.busy) throw new Error('Saved copies are present, but the vault database could not be flushed. Nothing was deleted from iPhone.')
         steps.lap('flushing the vault')
         try {
-          await session.load()
-          steps.lap('rereading the phone library')
-          cleanup = await cleanupSavedPhone(target.vault, session.udid, device, items, result.assets, {
-            inventory: wpdInventory, hash: wpdHashObject, remove: wpdDeleteVerified,
-            time: (step, ms) => steps.add(step, ms),
-            paths: item => currentPhonePaths(session, device!, item), signal: abort.signal,
-            progress: (phase, current) => {
-              this.save = {status:'running',target:name,itemsDone:result.saved + result.alreadyThere,itemsTotal:items.length,
-                bytesDone:result.bytes,current,phase,etaMs:null}
-              // At most every 150 ms: one snapshot per item was thousands for a big cleanup.
-              this.publish()
-            },
-          })
+          // Read again only if the phone's Photos database changed during the save.
+          steps.lap(await session.refresh() ? 'rereading the phone library' : 'checking the phone library')
+          // One Windows connection for the whole clean-up, not one per item.
+          const wpd = new WpdSession(session.udid)
+          try {
+            cleanup = await cleanupSavedPhone(target.vault, session.udid, device, items, result.assets, {
+              inventory: (names, sizes, signal) => wpd.inventory(names, sizes, signal),
+              hash: (object, signal) => wpd.hash(object, signal),
+              remove: (files, signal) => wpd.remove(files, signal),
+              confirm: (objects, signal) => wpd.confirm(objects, signal),
+              time: (step, ms) => steps.add(step, ms),
+              paths: item => currentPhonePaths(session, device!, item), signal: abort.signal,
+              progress: (phase, current) => {
+                this.save = {status:'running',target:name,itemsDone:result.saved + result.alreadyThere,itemsTotal:items.length,
+                  bytesDone:result.bytes,current,phase,etaMs:null}
+                // At most every 150 ms: one snapshot per item was thousands for a big cleanup.
+                this.publish()
+              },
+            })
+          } finally { await wpd.close() }
           steps.lap('clean-up, other')
           if (cleanup.deleted) {
             try { await this.registry.reopen(session.udid) }

@@ -64,14 +64,17 @@ export async function checkForDeletion(
   if (new Set(devicePaths).size !== devicePaths.length) return { ok: false, reason: 'the source manifest contains a repeated file' }
 
   // The save checked each file's checksum, and each copy is still there at that size.
+  // Asynchronous: on a USB hard drive each of these can take a second, and
+  // the synchronous calls held the window up while they did.
   const destinations = new Map<VaultRow, string>()
+  const root = await fs.promises.realpath(layout.media)
   for (const r of rows) {
     const name = path.posix.basename(r.path)
     if (r.verify_level < 2 || r.bytes <= 0 || !/^[a-f0-9]{64}$/.test(r.sha256)) return { ok: false, reason: `${name} was never fully verified in the vault` }
-    if (!fs.existsSync(path.join(layout.media, ...r.path.split('/')))) return { ok: false, reason: `${name} is missing from the vault` }
-    const abs = safeSavedPath(layout.media, r.path)
-    const st = fs.statSync(abs)
-    if (st.size !== r.bytes) return { ok: false, reason: `${name} in the vault is not the size it was saved at` }
+    const st = await fs.promises.stat(path.join(layout.media, ...r.path.split('/'))).catch(() => null)
+    if (!st) return { ok: false, reason: `${name} is missing from the vault` }
+    const abs = await safeSavedPath(root, r.path)
+    if (st.size !== r.bytes || (await fs.promises.stat(abs)).size !== r.bytes) return { ok: false, reason: `${name} in the vault is not the size it was saved at` }
     destinations.set(r, abs)
   }
 
@@ -106,17 +109,16 @@ export async function checkForDeletion(
   return { ok: true, files }
 }
 
-/** Never read or authorize deletion against a path outside this vault. */
-function safeSavedPath(root: string, relative: string): string {
+/** Never read or authorize deletion against a path outside this vault. `root` is the vault's media folder, resolved. */
+async function safeSavedPath(root: string, relative: string): Promise<string> {
   if (path.isAbsolute(relative) || relative.split(/[\\/]/).some(p => !p || p === '.' || p === '..')) throw new Error('Unsafe saved file path.')
-  const absoluteRoot = fs.realpathSync(root)
-  let current = absoluteRoot
+  let current = root
   for (const part of relative.split(/[\\/]/)) {
     current = path.join(current, part)
-    if (fs.lstatSync(current).isSymbolicLink()) throw new Error('A saved copy is a symbolic link or junction.')
+    if ((await fs.promises.lstat(current)).isSymbolicLink()) throw new Error('A saved copy is a symbolic link or junction.')
   }
-  const resolved = fs.realpathSync(current)
-  if (!resolved.startsWith(absoluteRoot + path.sep)) throw new Error('A saved copy escaped the vault.')
+  const resolved = await fs.promises.realpath(current)
+  if (!resolved.startsWith(root + path.sep)) throw new Error('A saved copy escaped the vault.')
   return resolved
 }
 
@@ -125,11 +127,19 @@ function safeSavedPath(root: string, relative: string): string {
  * to the disk, so there is always a record. Asynchronous: on a USB hard drive
  * the flush alone held the window up 1.7 s.
  */
-export async function logDeletion(logFile: string, entry: { at: string; phone: string; item: string; files: CheckedFile[] }): Promise<void> {
+export async function logDeletion(logFile: string, entry: DeletionEntry): Promise<void> {
+  await logDeletions(logFile, [entry])
+}
+
+export interface DeletionEntry { at: string; phone: string; item: string; files: CheckedFile[] }
+
+/** Several entries with one write and one flush. */
+export async function logDeletions(logFile: string, entries: DeletionEntry[]): Promise<void> {
+  if (!entries.length) return
   await fs.promises.mkdir(path.dirname(logFile), { recursive: true })
   const file = await fs.promises.open(logFile, 'a')
   try {
-    await file.write(`${JSON.stringify(entry)}\n`)
+    await file.write(entries.map(e => `${JSON.stringify(e)}\n`).join(''))
     await file.sync()
   } finally {
     await file.close()

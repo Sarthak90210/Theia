@@ -3,7 +3,7 @@ import { mediaUrl, type GalleryItem, type SourceId } from '../shared/api.ts'
 import { clock, dayLabel, wall } from './format.ts'
 import * as I from './icons.tsx'
 import { TextMarks } from './TextMarks.tsx'
-import { layoutGrid, markAt, monthMarks, planTimeline, rowOf, SIDE, visibleRows, type MonthMark, type View } from './layout.ts'
+import { layoutGrid, markAt, monthMarks, planTimeline, rowOf, SIDE, tilesInBox, visibleRows, type MonthMark, type View } from './layout.ts'
 
 export interface GridProps {
   source: SourceId
@@ -14,7 +14,10 @@ export interface GridProps {
   /** Item to bring into view when the list or view changes. Null: the newest. */
   scrollTo: string | null
   onSelect: (index: number, mode: 'only' | 'toggle' | 'range' | 'range-add') => void
+  /** A day, month or year header's Select: adds that block, or takes it out when all of it is selected. */
   onSelectRange: (start: number, end: number) => void
+  /** The selection a drag across the tiles made. */
+  onSelectKeys: (keys: Set<string>) => void
   onSelectAll: () => void
   onClear: () => void
   onOpen: (index: number) => void
@@ -43,6 +46,11 @@ export interface GridProps {
   /** A phone page can prepend older items while the user is already browsing. */
   preserveAnchor?: boolean
 }
+
+/** How far the pointer moves before a press becomes a selection drag. */
+const DRAG_START = 6
+/** Within this of the top or bottom, a selection drag scrolls the grid. */
+const EDGE = 56
 
 /** Room kept beside the tiles for the timeline. */
 const RAIL = 58
@@ -181,7 +189,87 @@ export function Grid(props: GridProps) {
     ensureVisible(next)
   }
 
+  // Drag across the tiles to select them, as in Explorer. It adds to what is
+  // already selected, and scrolls the grid near its top and bottom edges.
+  const inner = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ id: number; x0: number; y0: number; clientX: number; clientY: number; base: Set<string>; moved: boolean } | null>(null)
+  const dragFrame = useRef(0)
+  const justDragged = useRef(false)
+  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
+  useEffect(() => () => cancelAnimationFrame(dragFrame.current), [])
+
+  const contentPoint = (clientX: number, clientY: number) => {
+    const r = inner.current!.getBoundingClientRect()
+    return { x: clientX - r.left, y: clientY - r.top }
+  }
+
+  const sweep = () => {
+    const d = drag.current
+    const el = box.current
+    if (!d || !el || !inner.current) return
+    // Near an edge, scroll, and keep going while the pointer stays there.
+    const r = el.getBoundingClientRect()
+    const topEdge = r.top + insetTop + EDGE
+    const bottomEdge = r.bottom - insetBottom - EDGE
+    const speed = d.clientY < topEdge ? -Math.min(40, (topEdge - d.clientY) / 2 + 4) : d.clientY > bottomEdge ? Math.min(40, (d.clientY - bottomEdge) / 2 + 4) : 0
+    if (speed) el.scrollTop += speed
+    const p = contentPoint(d.clientX, d.clientY)
+    const box2 = { left: Math.min(d.x0, p.x), right: Math.max(d.x0, p.x), top: Math.min(d.y0, p.y), bottom: Math.max(d.y0, p.y) }
+    setMarquee({ left: box2.left, top: box2.top, width: box2.right - box2.left, height: box2.bottom - box2.top })
+    const next = new Set(d.base)
+    for (const i of tilesInBox(layout, box2)) {
+      const key = items[i]?.key
+      if (key) next.add(key)
+    }
+    props.onSelectKeys(next)
+    dragFrame.current = speed ? requestAnimationFrame(sweep) : 0
+  }
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || overview || !inner.current || !box.current) return
+    const target = e.target as HTMLElement
+    if (target.closest('button, .timeline')) return
+    // The scroll bar is not content.
+    const r = box.current.getBoundingClientRect()
+    if (e.clientX - r.left >= box.current.clientWidth) return
+    const p = contentPoint(e.clientX, e.clientY)
+    drag.current = { id: e.pointerId, x0: p.x, y0: p.y, clientX: e.clientX, clientY: e.clientY, base: selected, moved: false }
+  }
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current
+    if (!d || e.pointerId !== d.id) return
+    d.clientX = e.clientX
+    d.clientY = e.clientY
+    if (!d.moved) {
+      const p = contentPoint(e.clientX, e.clientY)
+      if (Math.hypot(p.x - d.x0, p.y - d.y0) < DRAG_START) return
+      d.moved = true
+      // Keeps the moves coming when the pointer leaves the grid. A pointer it can't capture still drags.
+      try { box.current?.setPointerCapture(e.pointerId) } catch { /* not capturable */ }
+      box.current?.focus()
+      if (!props.selecting) props.onStartSelecting()
+    }
+    if (!dragFrame.current) dragFrame.current = requestAnimationFrame(sweep)
+  }
+
+  const endDrag = (e: React.PointerEvent) => {
+    const d = drag.current
+    if (!d || e.pointerId !== d.id) return
+    drag.current = null
+    cancelAnimationFrame(dragFrame.current)
+    dragFrame.current = 0
+    setMarquee(null)
+    if (box.current?.hasPointerCapture(e.pointerId)) box.current.releasePointerCapture(e.pointerId)
+    if (d.moved) {
+      // The click that ends a drag is not a click on a photo.
+      justDragged.current = true
+      setTimeout(() => { justDragged.current = false }, 0)
+    }
+  }
+
   const click = (index: number, e: React.MouseEvent) => {
+    if (justDragged.current) return
     box.current?.focus()
     if (overview) return props.onDrill(index)
     moveFocus(index)
@@ -211,24 +299,23 @@ export function Grid(props: GridProps) {
 
   return (
     <div className="grid-wrap">
-    <div className={`grid ${timeline ? 'with-timeline' : ''}`} ref={box} onScroll={onScroll} tabIndex={0} onKeyDown={onKeyDown} aria-label="Photos" role="grid" aria-rowcount={layout.rows.length} aria-multiselectable={props.selecting || undefined}>
-      <div className="grid-inner" style={{ height: layout.height }}>
+    <div className={`grid ${timeline ? 'with-timeline' : ''}`} ref={box} onScroll={onScroll} tabIndex={0} onKeyDown={onKeyDown} aria-label="Photos" role="grid" aria-rowcount={layout.rows.length} aria-multiselectable={props.selecting || undefined}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
+      <div className="grid-inner" ref={inner} style={{ height: layout.height }}>
         {rows.map((r) =>
           r.kind === 'header' ? (
             <div key={`h${r.start}`} className={`grid-header ${view}`} role="row" style={{ top: r.top, height: r.height }}>
               <span className="grid-title" role="rowheader">{r.label}</span>
               <span className="grid-sub">{r.sub}</span>
-              {view === 'days' && (
-                <button
-                  className="link"
-                  onClick={() => {
-                    if (!props.selecting) props.onStartSelecting()
-                    props.onSelectRange(r.start, r.end)
-                  }}
-                >
-                  Select
-                </button>
-              )}
+              <button
+                className="link"
+                onClick={() => {
+                  if (!props.selecting) props.onStartSelecting()
+                  props.onSelectRange(r.start, r.end)
+                }}
+              >
+                {allSelected(items, selected, r.start, r.end) ? 'Deselect' : 'Select'}
+              </button>
             </div>
           ) : (
             <div key={`r${r.start}`} className="grid-row" role="row" style={{ top: r.top, height: r.height }}>
@@ -252,6 +339,7 @@ export function Grid(props: GridProps) {
             </div>
           ),
         )}
+        {marquee && <div className="marquee" style={marquee} aria-hidden="true" />}
       </div>
     </div>
     {timeline && (
@@ -360,6 +448,12 @@ function Timeline({ marks, contentHeight, viewport, insetTop, insetBottom, onScr
       {hover?.mark && <span className="timeline-tip" style={{ top: hover.y }}>{monthName(hover.mark)}</span>}
     </div>
   )
+}
+
+function allSelected(items: GalleryItem[], selected: Set<string>, start: number, end: number): boolean {
+  if (selected.size < end - start) return false
+  for (let i = start; i < end; i++) if (!selected.has(items[i]!.key)) return false
+  return true
 }
 
 function lastSelected(items: GalleryItem[], selected: Set<string>): number | null {

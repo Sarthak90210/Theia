@@ -345,6 +345,16 @@ button.link:hover {
 }
 .grid-inner {
   position: relative;
+  /* A selection drag would otherwise select the header text. */
+  user-select: none;
+}
+.marquee {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 2px;
 }
 .grid-row,
 .grid-header {
