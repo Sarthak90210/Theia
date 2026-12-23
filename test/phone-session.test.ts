@@ -131,6 +131,34 @@ describe('phone session', () => {
     expect(session.itemPage('library', { fromEnd: 2, limit: 1 })).toEqual([])
   })
 
+  // An iPhone 12 kept a camera dump, ispRegDump.bin, straight in /DCIM. The
+  // phone answers "read error" to listing a file, and the library never loaded.
+  for (const progressive of [true, false]) {
+    it(`loads past a stray file in DCIM (progressive: ${progressive})`, async () => {
+      const link = new Link(await phone())
+      fs.writeFileSync(path.join(s.deviceRoot, 'DCIM', 'ispRegDump.bin'), Buffer.alloc(100))
+      const list = link.list.bind(link)
+      link.list = async (dir) => {
+        if (dir.endsWith('.bin')) throw new Error('AFC READ_DIR failed: read error')
+        return list(dir)
+      }
+      const session = await open({ device: link, udid: 'U', name: 'Fake', cacheRoot: path.join(s.dir, 'cache'), heic: noHeic, progressive })
+      await session.finishIndexing(() => {})
+      expect(session.indexError).toBe(false)
+      expect(session.items('library').map((a) => [a.key, a.cloud])).toEqual([['U1', false], ['U2', false]])
+    })
+  }
+
+  it('still fails when a real photo folder cannot be read, rather than leaving its photos out', async () => {
+    const link = new Link(await phone())
+    const list = link.list.bind(link)
+    link.list = async (dir) => {
+      if (dir === '/DCIM/100APPLE') throw new Error('AFC READ_DIR failed: read error')
+      return list(dir)
+    }
+    await expect(open({ device: link, udid: 'U', name: 'Fake', cacheRoot: path.join(s.dir, 'cache'), heic: noHeic })).rejects.toThrow('read error')
+  })
+
   it('builds grid thumbnails from the original instead of the tiny phone preview', async () => {
     const fake = await phone(1)
     const session = await open({ device: fake, udid: 'U', name: 'Fake', cacheRoot: path.join(s.dir, 'cache'), heic: noHeic })

@@ -194,7 +194,12 @@ export class PhoneSession {
       }
 
       const dcim = new Map<string, string[]>()
-      const folders = (await this.io((d) => d.list('/DCIM'))).filter(a => !a.startsWith('.')).sort().reverse()
+      const folders: string[] = []
+      for (const name of (await this.io((d) => d.list('/DCIM'))).sort().reverse()) {
+        // iOS can leave a file here (a camera dump, ispRegDump.bin). It can't be
+        // listed, and that error used to stop the whole library from loading.
+        if (!name.startsWith('.') && (await this.io((d) => d.stat(`/DCIM/${name}`))).isDirectory) folders.push(name)
+      }
       let checked = 0
       const listFolder = async (album: string) => {
         const dir = `/DCIM/${album}`
